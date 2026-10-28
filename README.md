@@ -1,6 +1,6 @@
 # Offline Translator (Rust)
 
-A lightweight language translation utility (~300mb per language).
+A lightweight language translation utility (About ~300mb per language download).
 
 ## Setup
 
