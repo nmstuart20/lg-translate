@@ -8,15 +8,36 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 serde_json = "1"
-tokenizers = "0.23.1"
+# fancy-regex instead of the default onig keeps tokenizers pure Rust (no
+# oniguruma C build, no esaxx C++ build), which the legacy Windows targets need.
+tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-regex"] }
 unicode-width = "0.2"
-# Setup-only HTTP. rustls keeps the build free of a system OpenSSL.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+# Setup-only HTTP. rustls keeps the build free of a system OpenSSL. Optional:
+# legacy (Windows 7 / XP) packages are built without it, since downloading and
+# converting models happens on a modern machine anyway.
+ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
 
 # Keep the Candle crates on the same revision/API.
 candle-core = { git = "https://github.com/huggingface/candle.git", package = "candle-core" }
 candle-nn = { git = "https://github.com/huggingface/candle.git", package = "candle-nn" }
 candle-transformers = { git = "https://github.com/huggingface/candle.git", package = "candle-transformers" }
+
+[features]
+default = ["download"]
+# `--download-model`: fetch weights over HTTPS (and convert them with Python).
+download = ["dep:ureq"]
+# Windows XP / 7 builds: link VC-LTL5 + YY-Thunks and mark the exe 5.01.
+# Use with the i686-win7-windows-msvc target; see build.rs.
+xp = ["dep:thunk-rs"]
+
+[build-dependencies]
+thunk-rs = { version = "0.3.5", optional = true }
+
+[dev-dependencies]
+# Phase 0 platform spike only (examples/tract_smoke.rs): prove tract can load
+# and run the PP-OCRv3 detector on the legacy targets.
+tract-onnx = "0.23"
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 
 [profile.release]
 lto = "thin"

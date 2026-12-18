@@ -5,6 +5,10 @@
 //! `serde::Deserialize` though, so we download each model's `config.json`
 //! instead of hardcoding anything -- adding a pair is then a table entry.
 
+// Builds without the `download` feature still list and load pairs, but never
+// read the Hub-side half of the table.
+#![cfg_attr(not(feature = "download"), allow(dead_code))]
+
 use crate::input::Script;
 
 /// Local file names inside `model/<pair-id>/`.

@@ -72,3 +72,49 @@ translator\
     en-es\
     de-en\
 ```
+
+## Legacy Windows (7 and XP)
+
+The standard Windows build needs Windows 10. Two extra builds cover older PCs:
+
+| Package                         | Runs on                         | Target                     |
+| ------------------------------- | ------------------------------- | -------------------------- |
+| `lg-translate-windows-xp-x86`   | Windows XP SP3 32-bit and newer | `i686-win7-windows-msvc`   |
+| `lg-translate-windows7-x64`     | Windows 7 x64 and newer         | `x86_64-win7-windows-msvc` |
+
+The XP build needs a CPU with SSE2 (Pentium 4 / Athlon 64 or newer). Neither
+legacy build can download models (they are built without the `download`
+feature): download them with the standard build on a modern machine and copy
+the `model` folder across. CI packages already include them.
+
+The win7 targets are tier 3, so building them needs nightly and `rust-src`.
+The `xp` feature links [VC-LTL5](https://github.com/Chuyu-Team/VC-LTL5) and
+[YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) through
+[thunk-rs](https://crates.io/crates/thunk-rs), which need `curl` and `7z` on
+`PATH` at build time.
+
+On Windows:
+
+```bash
+rustup toolchain install nightly --component rust-src
+cargo +nightly build --release -Zbuild-std=std,panic_abort --target i686-win7-windows-msvc --no-default-features --features xp
+```
+
+From macOS or Linux (needs `cargo install cargo-xwin` and LLVM's `clang-cl`/`lld-link` on `PATH`):
+
+```bash
+tools/build-legacy.sh xp      # or: tools/build-legacy.sh win7
+```
+
+### OCR smoke test
+
+The legacy packages also carry `spike\tract_smoke.exe` and `spike\det.onnx`
+(the PaddleOCR PP-OCRv3 text detector) to check that pure-Rust ONNX inference
+works on the target machine:
+
+```text
+spike\tract_smoke.exe spike\det.onnx
+```
+
+It should end with `SMOKE OK` and find 5 text components in its built-in test
+image. Pass an image path as a second argument to try a real screenshot.

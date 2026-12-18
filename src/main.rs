@@ -7,7 +7,7 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use std::{
     collections::HashMap,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -61,6 +61,11 @@ impl Session {
 
     fn translator_for(&mut self, pair: &'static PairSpec) -> Result<&mut Translator> {
         if !self.loaded.contains_key(pair.id) {
+            // A 32-bit process has about 2 GB of address space and each model
+            // maps ~300 MB of weights, so keep only the active pair there.
+            if cfg!(target_pointer_width = "32") {
+                self.loaded.clear();
+            }
             println!("Loading {} model...", pair.label);
             let pair_dir = self.model_dir.join(pair.id);
             let translator = Translator::load(pair, &pair_dir, self.max_tokens)?;
@@ -178,10 +183,13 @@ fn print_help(session: &Session) {
 }
 
 fn clear_screen() -> Result<()> {
-    // ANSI clear-screen sequence works in modern Windows Terminal, PowerShell,
-    // Command Prompt, and most other terminals.
-    print!("\x1B[2J\x1B[1;1H");
-    io::stdout().flush()?;
+    // crossterm rather than a raw ANSI sequence: the Windows 7 / XP console
+    // does not understand ANSI, and crossterm falls back to the console API.
+    crossterm::execute!(
+        io::stdout(),
+        crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
+        crossterm::cursor::MoveTo(0, 0)
+    )?;
     Ok(())
 }
 
