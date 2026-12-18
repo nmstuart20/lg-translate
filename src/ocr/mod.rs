@@ -9,10 +9,6 @@
 //! look-alikes the Cyrillic model mixes within a word). [`layout`] then groups the lines into the blocks that
 //! get translated together.
 
-// The screenshot pipeline that calls this lands in the next phase; until then
-// only the tests use it.
-#![allow(dead_code)]
-
 pub mod cyrillic;
 pub mod detect;
 pub mod layout;
@@ -152,7 +148,7 @@ impl Ocr {
 }
 
 /// The recognizer model file and its character set for `script`.
-fn recognizer_for(script: Script) -> Result<(&'static str, &'static str)> {
+pub fn recognizer_for(script: Script) -> Result<(&'static str, &'static str)> {
     match script {
         Script::Latin => Ok((LATIN_REC_FILE, LATIN_DICT)),
         Script::Cyrillic => Ok((CYRILLIC_REC_FILE, CYRILLIC_DICT)),

@@ -3,6 +3,7 @@ mod input;
 mod model;
 mod ocr;
 mod pairs;
+mod screenshot;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
@@ -10,6 +11,7 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use input::{
@@ -40,6 +42,15 @@ struct Args {
     /// Maximum number of generated tokens per input line.
     #[arg(long, default_value_t = 256)]
     max_tokens: usize,
+
+    /// Translate the text in a PNG, BMP or JPEG screenshot and exit.
+    /// The result is written to the "screenshots" folder beside the executable.
+    #[arg(long, value_name = "PATH", requires = "lang")]
+    image: Option<PathBuf>,
+
+    /// Don't open translated screenshots in the image viewer.
+    #[arg(long)]
+    no_open: bool,
 }
 
 struct Session {
@@ -53,16 +64,24 @@ struct Session {
     /// One at a time: switching script swaps the ~9 MB recognizer, which is
     /// cheap next to keeping 32-bit builds' address space free for Marian.
     ocr: Option<Ocr>,
+    /// Show each translated screenshot once it is written (`--no-open` off).
+    open_screenshots: bool,
 }
 
 impl Session {
-    fn new(model_dir: PathBuf, max_tokens: usize, active: &'static PairSpec) -> Self {
+    fn new(
+        model_dir: PathBuf,
+        max_tokens: usize,
+        active: &'static PairSpec,
+        open_screenshots: bool,
+    ) -> Self {
         Self {
             model_dir,
             max_tokens,
             active,
             loaded: HashMap::new(),
             ocr: None,
+            open_screenshots,
         }
     }
 
@@ -86,13 +105,25 @@ impl Session {
     }
 
     /// The OCR models for `script`, from `model/ocr/`.
-    // Called by the screenshot pipeline once it lands.
-    #[allow(dead_code)]
     fn ocr_for(&mut self, script: Script) -> Result<&mut Ocr> {
         if self.ocr.as_ref().map(Ocr::script) != Some(script) {
             self.ocr = None; // free the old models before loading the new
+                             // An unsupported script says so, rather than asking for models
+                             // that would not help.
+            ocr::recognizer_for(script)?;
+            let dir = self.model_dir.join(ocr::MODEL_DIR);
+            if !dir.join(ocr::DET_FILE).exists() {
+                bail!(
+                    "the screenshot OCR models are missing from {}\n\
+                     Copy {}, {} and {} there.",
+                    dir.display(),
+                    ocr::DET_FILE,
+                    ocr::LATIN_REC_FILE,
+                    ocr::CYRILLIC_REC_FILE
+                );
+            }
             println!("Loading OCR models...");
-            self.ocr = Some(Ocr::load(&self.model_dir.join(ocr::MODEL_DIR), script)?);
+            self.ocr = Some(Ocr::load(&dir, script)?);
         }
         Ok(self.ocr.as_mut().expect("OCR loaded above"))
     }
@@ -169,7 +200,7 @@ fn print_banner(session: &Session) {
         println!("Press Up or Down to browse the alphabet and pick letters.");
     }
     println!("Enter one line at a time. Press Ctrl-C to exit.");
-    println!("Commands: /lang  /help  /clear  /quit");
+    println!("Commands: /lang  /clip  /screen  /image  /help  /clear  /quit");
     println!();
 }
 
@@ -185,9 +216,22 @@ fn print_help(session: &Session) {
     println!();
 
     println!("/lang <pair>    switch the active pair");
+    println!("/clip           translate the image on the clipboard");
+    println!("                (press Alt+PrtScn in a window to copy it first)");
+    println!(
+        "/screen [secs]  capture the whole screen after secs (default {DEFAULT_SCREEN_DELAY})"
+    );
+    println!("/image <path>   translate a PNG, BMP or JPEG file");
     println!("/clear          clear the terminal");
     println!("/quit           exit");
     println!("Ctrl-C          exit immediately");
+    println!();
+
+    println!(
+        "Translated screenshots are saved in the \"{}\" folder",
+        screenshot::OUTPUT_DIR
+    );
+    println!("beside the program and opened in the image viewer.");
     println!();
 
     if editor::palette_available(session.active.script) {
@@ -237,7 +281,87 @@ fn handle_line(session: &mut Session, line: &str) {
     }
 }
 
-fn repl(model_dir: PathBuf, max_tokens: usize, lang: Option<&'static PairSpec>) -> Result<()> {
+/// Seconds `/screen` waits by default, to switch to the window to capture.
+const DEFAULT_SCREEN_DELAY: u64 = 5;
+
+/// Where a screenshot to translate comes from.
+enum Shot {
+    Clipboard,
+    Screen(Duration),
+    File(PathBuf),
+}
+
+/// Translate a screenshot with the active pair, save it and (unless
+/// `--no-open`) show it. Returns where it was saved.
+fn translate_screenshot(session: &mut Session, shot: Shot) -> Result<PathBuf> {
+    if !cfg!(windows) && !matches!(shot, Shot::File(_)) {
+        bail!("capture is Windows-only; use /image with an image file instead");
+    }
+    // Models first: loading can take a while on an old PC, and should not
+    // eat into the `/screen` countdown or follow a capture it then rejects.
+    screenshot::prepare(session)?;
+
+    let image = match shot {
+        Shot::Clipboard => screenshot::capture::from_clipboard()?,
+        Shot::Screen(delay) => {
+            println!(
+                "Switch to the window to translate. Capturing the screen in {} s...",
+                delay.as_secs()
+            );
+            screenshot::capture::screen(delay)?
+        }
+        Shot::File(path) => screenshot::load_image(&path)
+            .with_context(|| format!("could not read the image {}", path.display()))?,
+    };
+
+    let translated = screenshot::translate_image(session, &image)?;
+    let path = screenshot::save(&translated, session.active.id)?;
+    println!("Saved {}", path.display());
+    if session.open_screenshots {
+        if let Err(err) = screenshot::open(&path) {
+            eprintln!("could not open it: {err:#}");
+        }
+    }
+    Ok(path)
+}
+
+/// Parse a REPL screenshot command's argument into a [`Shot`], or `None`
+/// after printing its usage.
+fn parse_shot(command: &str, arg: &str) -> Option<Shot> {
+    match command {
+        "/clip" if arg.is_empty() => Some(Shot::Clipboard),
+        "/clip" => {
+            println!("usage: /clip   (press Alt+PrtScn in a window first)\n");
+            None
+        }
+        "/screen" if arg.is_empty() => {
+            Some(Shot::Screen(Duration::from_secs(DEFAULT_SCREEN_DELAY)))
+        }
+        "/screen" => match arg.parse::<u64>() {
+            Ok(secs) if secs <= 600 => Some(Shot::Screen(Duration::from_secs(secs))),
+            _ => {
+                println!("usage: /screen [secs]   (0 to 600, default {DEFAULT_SCREEN_DELAY})\n");
+                None
+            }
+        },
+        // Dragging a file onto the Windows console types its path in quotes.
+        "/image" if !arg.trim_matches('"').is_empty() => {
+            Some(Shot::File(PathBuf::from(arg.trim_matches('"'))))
+        }
+        "/image" => {
+            println!("usage: /image <path>   (a PNG, BMP or JPEG file)\n");
+            None
+        }
+        _ => None,
+    }
+}
+
+fn repl(
+    model_dir: PathBuf,
+    max_tokens: usize,
+    lang: Option<&'static PairSpec>,
+    open_screenshots: bool,
+) -> Result<()> {
     let mut editor = Editor::new();
 
     let active = match lang {
@@ -249,7 +373,7 @@ fn repl(model_dir: PathBuf, max_tokens: usize, lang: Option<&'static PairSpec>) 
         },
     };
 
-    let mut session = Session::new(model_dir, max_tokens, active);
+    let mut session = Session::new(model_dir, max_tokens, active, open_screenshots);
     print_banner(&session);
 
     loop {
@@ -283,6 +407,14 @@ fn repl(model_dir: PathBuf, max_tokens: usize, lang: Option<&'static PairSpec>) 
             }
             "/lang" if !arg.is_empty() => set_lang(&mut session, arg),
             "/lang" => println!("usage: /lang <pair>   (see /help)\n"),
+            "/clip" | "/screen" | "/image" => {
+                if let Some(shot) = parse_shot(command, arg) {
+                    match translate_screenshot(&mut session, shot) {
+                        Ok(_) => println!(),
+                        Err(err) => eprintln!("screenshot: {err:#}\n"),
+                    }
+                }
+            }
             _ => handle_line(&mut session, input),
         }
     }
@@ -339,5 +471,13 @@ fn main() -> Result<()> {
 
     let lang = args.lang.as_deref().map(resolve_pair).transpose()?;
 
-    repl(model_dir, args.max_tokens, lang)
+    if let Some(path) = args.image {
+        // clap enforces `requires = "lang"`.
+        let pair = lang.context("--image needs --lang")?;
+        let mut session = Session::new(model_dir, args.max_tokens, pair, !args.no_open);
+        translate_screenshot(&mut session, Shot::File(path))?;
+        return Ok(());
+    }
+
+    repl(model_dir, args.max_tokens, lang, !args.no_open)
 }

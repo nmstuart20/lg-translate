@@ -16,6 +16,8 @@ unicode-width = "0.2"
 # Runtime does not load on Windows XP (see src/ocr/).
 tract-onnx = "0.23"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
+# Draws the translations onto screenshots, with an embedded DejaVu Sans.
+ab_glyph = "0.2"
 # Setup-only HTTP. rustls keeps the build free of a system OpenSSL. Optional:
 # legacy (Windows 7 / XP) packages are built without it, since downloading and
 # converting models happens on a modern machine anyway.
@@ -25,6 +27,21 @@ ureq = { version = "3", default-features = false, features = ["rustls"], optiona
 candle-core = { git = "https://github.com/huggingface/candle.git", package = "candle-core" }
 candle-nn = { git = "https://github.com/huggingface/candle.git", package = "candle-nn" }
 candle-transformers = { git = "https://github.com/huggingface/candle.git", package = "candle-transformers" }
+
+# Screenshot capture (clipboard, screen) and opening the result. XP-era Win32
+# calls only; see src/screenshot/capture.rs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [features]
 default = ["download"]

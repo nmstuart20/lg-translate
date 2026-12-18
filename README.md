@@ -55,11 +55,43 @@ To switch languages during run-time use the `/lang` command.
 ```text
 /lang <pair>    switch the active pair
                 (en-es, de-en, el-en, es-en, ru-en, sv-en)
+/clip           translate the image on the clipboard
+/screen [secs]  capture the whole screen after secs (default 5)
+/image <path>   translate a PNG, BMP or JPEG file
 /help           show pairs, commands, and the palette keys
 /clear          clear the terminal
 /quit           exit
 /exit
 ```
+
+## Translating screenshots
+
+The screenshot commands read the text in an image (offline OCR), translate it
+with the active pair, and paint the translation over the original text. The
+result is saved as `screenshots\<pair>-YYYYMMDD-HHMMSS.png` beside the program
+and opened in the default image viewer.
+
+- `/clip`: press Alt+PrtScn in the window to translate (it copies just that
+  window to the clipboard), then type `/clip`.
+- `/screen [secs]`: switch to the window within `secs` seconds (default 5);
+  the whole screen is captured.
+- `/image <path>`: translate an image file. Dragging a file onto the console
+  window types its path.
+
+`/clip` and `/screen` work on Windows only; `/image` works everywhere. For a
+one-off translation without the prompt:
+
+```bash
+./lg-translate --lang de-en --image screenshot.png
+```
+
+Add `--no-open` to save the result without opening it.
+
+OCR reads Latin-script (German, Spanish, Swedish, English) and Cyrillic
+(Russian) text; Greek is not supported, though `el-en` still translates typed
+text. It needs the PaddleOCR models in `model\ocr\`: `det.onnx`,
+`latin_rec.onnx` and `eslav_rec.onnx`. A busy screenshot can take around a
+minute on an XP-era PC.
 
 ## Offline deploy
 
@@ -71,6 +103,7 @@ translator\
   model\
     en-es\
     de-en\
+    ocr\          (screenshot translation)
 ```
 
 ## Legacy Windows (7 and XP)

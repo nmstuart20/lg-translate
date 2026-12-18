@@ -38,7 +38,7 @@ const MIN_MAP_SIDE: u32 = 3;
 /// Larger images are refused: `imageops::resize` keeps a float buffer as
 /// wide as the source, which a 32-bit process cannot afford for, say, a
 /// 100000 px strip. Two 4K monitors side by side are 7680 px.
-const MAX_IMAGE_SIDE: u32 = 8192;
+pub const MAX_IMAGE_SIDE: u32 = 8192;
 /// Final boxes shorter than this, in source pixels, cannot hold legible text.
 const MIN_SOURCE_HEIGHT: u32 = 3;
 
