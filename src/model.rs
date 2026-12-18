@@ -112,7 +112,12 @@ impl Translator {
         // Greedy decoding for now to keep it simple
         let mut logits_processor = LogitsProcessor::new(0, None, None);
 
-        for index in 0..self.max_tokens {
+        // A translation runs to about the source's length; well past that
+        // the decoder has lost its way, so don't let it ramble on to
+        // max_tokens (seconds per line on an old CPU).
+        let budget = self.max_tokens.min(source_ids.len() * 3 + 10);
+
+        for index in 0..budget {
             let context_size = if index >= 1 { 1 } else { token_ids.len() };
             let start_pos = token_ids.len().saturating_sub(context_size);
 
@@ -129,6 +134,12 @@ impl Translator {
             token_ids.push(token);
 
             if token == self.config.eos_token_id || token == self.config.forced_eos_token_id {
+                break;
+            }
+            // Greedy decoding can fall into a loop ("Connectivity
+            // Connectivity ..."). Keep the first copy and stop.
+            if let Some(keep) = repetition_start(&token_ids[1..]) {
+                token_ids.truncate(1 + keep);
                 break;
             }
         }
@@ -148,6 +159,27 @@ impl Translator {
             .map_err(E::msg)
     }
 }
+
+/// How many tokens to keep when `ids` ends in one phrase of 1 to 4 tokens
+/// said [`LOOP_REPEATS`] times running: everything up to and including its
+/// first copy. `None` while it doesn't.
+fn repetition_start(ids: &[u32]) -> Option<usize> {
+    (1..=4).find_map(|n| {
+        let run = n * LOOP_REPEATS;
+        if ids.len() < run {
+            return None;
+        }
+        let tail = &ids[ids.len() - run..];
+        let phrase = &tail[..n];
+        tail.chunks(n)
+            .all(|chunk| chunk == phrase)
+            .then(|| ids.len() - run + n)
+    })
+}
+
+/// Copies of one phrase in a row that count as a loop. Real UI text never
+/// says the same thing four times over.
+const LOOP_REPEATS: usize = 4;
 
 /// Rule `token` out of the next pick, as Hugging Face's `bad_words_ids` does
 /// for the pad token in every OPUS-MT config. The pad token doubles as the
@@ -266,6 +298,17 @@ fn load_weights(path: &Path, device: &Device) -> Result<VarBuilder<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loops_are_cut_back_to_one_copy() {
+        // "a b" four times after a prefix: keep the prefix and one "a b".
+        assert_eq!(repetition_start(&[9, 1, 2, 1, 2, 1, 2, 1, 2]), Some(3));
+        assert_eq!(repetition_start(&[5, 5, 5, 5]), Some(1));
+        // Three copies is not yet a loop, nor is a varied sentence.
+        assert_eq!(repetition_start(&[5, 5, 5]), None);
+        assert_eq!(repetition_start(&[1, 2, 3, 4, 1, 2, 3, 5]), None);
+        assert_eq!(repetition_start(&[]), None);
+    }
 
     #[test]
     fn banned_token_is_never_picked() {

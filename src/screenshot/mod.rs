@@ -21,6 +21,7 @@ use anyhow::{bail, Context, Result};
 use image::RgbImage;
 
 use crate::{
+    input::Script,
     ocr::{
         detect::MAX_IMAGE_SIDE,
         layout::{self, TextBlock},
@@ -56,7 +57,7 @@ pub fn translate_image(session: &mut Session, image: &RgbImage) -> Result<RgbIma
 
     let blocks: Vec<TextBlock> = layout::group_blocks(&lines)
         .into_iter()
-        .filter(|block| has_letters(&block.text))
+        .filter(|block| worth_translating(&block.text, pair.script))
         .collect();
     if blocks.is_empty() {
         bail!("found no text to translate in the image");
@@ -114,10 +115,29 @@ pub fn translate_image(session: &mut Session, image: &RgbImage) -> Result<RgbIma
     Ok(output)
 }
 
-/// Whether `text` holds anything worth translating, which numbers, bullets
-/// and stray OCR specks do not.
-fn has_letters(text: &str) -> bool {
-    text.chars().any(char::is_alphabetic)
+/// Whether `text` is worth sending to the translator. Anything skipped keeps
+/// its original pixels.
+///
+/// - It needs two letters or more: numbers, bullets and stray OCR specks have
+///   none, and a lone letter is nearly always an icon or a window button read
+///   as one ("х" for a close box).
+/// - From a Cyrillic source it needs a Cyrillic letter. Russian software is
+///   full of English (product names, file names, untranslated panels) that
+///   the Russian model can only mangle ("task" came back as "Tusk") or loop
+///   on. Latin sources get no such check: German and English share the
+///   alphabet, so there is nothing to tell them apart by.
+fn worth_translating(text: &str, script: Script) -> bool {
+    if text.chars().filter(|c| c.is_alphabetic()).count() < 2 {
+        return false;
+    }
+    match script {
+        Script::Cyrillic => text.chars().any(is_cyrillic),
+        Script::Latin | Script::Greek => true,
+    }
+}
+
+fn is_cyrillic(c: char) -> bool {
+    matches!(c, '\u{0400}'..='\u{04FF}' | '\u{0500}'..='\u{052F}')
 }
 
 /// The median height of the block's lines: a block's own box spans all of
@@ -378,10 +398,28 @@ mod tests {
 
     #[test]
     fn letters_decide_what_is_translated() {
-        assert!(has_letters("Datei"));
-        assert!(has_letters("Файл 2"));
-        assert!(!has_letters("12:30 — 45%"));
-        assert!(!has_letters(""));
+        assert!(worth_translating("Datei", Script::Latin));
+        assert!(worth_translating("Файл 2", Script::Cyrillic));
+        assert!(!worth_translating("12:30 — 45%", Script::Latin));
+        assert!(!worth_translating("", Script::Cyrillic));
+        // A lone letter is an icon or a window button.
+        assert!(!worth_translating("х", Script::Cyrillic));
+        assert!(!worth_translating("o 3", Script::Latin));
+    }
+
+    #[test]
+    fn cyrillic_sources_leave_latin_text_alone() {
+        assert!(!worth_translating(
+            "Finds direct repeats.",
+            Script::Cyrillic
+        ));
+        assert!(!worth_translating("movie333.mp4", Script::Cyrillic));
+        assert!(worth_translating(
+            "Query task: Чтение документа",
+            Script::Cyrillic
+        ));
+        // Latin pairs can't tell German from English, so translate both.
+        assert!(worth_translating("Finds direct repeats.", Script::Latin));
     }
 
     #[test]
