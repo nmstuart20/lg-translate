@@ -1,4 +1,5 @@
-//! One-time setup: fetch each pair's weights, config and tokenizers.
+//! One-time setup: fetch each pair's weights, config and tokenizers, and the
+//! screenshot OCR models.
 //!
 //! The fetching half needs the `download` cargo feature (on by default).
 //! Legacy Windows packages are built without it: their models are downloaded
@@ -10,7 +11,7 @@ use std::path::Path;
 use crate::pairs::{self, PairSpec};
 
 #[cfg(feature = "download")]
-pub use fetch::download;
+pub use fetch::{download, download_ocr};
 
 /// Stand-in for builds without the `download` feature, so `--download-model`
 /// explains itself instead of disappearing from the CLI.
@@ -22,6 +23,27 @@ pub fn download(pair: &PairSpec, _model_dir: &Path) -> anyhow::Result<()> {
          and copy its model folder next to this executable.",
         pair.id
     )
+}
+
+/// Stand-in for [`download_ocr`] in builds without the `download` feature.
+#[cfg(not(feature = "download"))]
+pub fn download_ocr(_model_dir: &Path) -> anyhow::Result<()> {
+    anyhow::bail!(
+        "this build cannot download models (built without the `download` feature).\n\
+         Run `lg-translate --download-model ocr` on a machine with the standard build \
+         and copy its model\\{} folder next to this executable.",
+        crate::ocr::MODEL_DIR
+    )
+}
+
+/// Whether every screenshot OCR model is in `model/ocr/`. Presence only:
+/// hashes are checked when downloading, and a partial download never gets
+/// the final name.
+pub fn ocr_ready(model_dir: &Path) -> bool {
+    let dir = model_dir.join(crate::ocr::MODEL_DIR);
+    pairs::ocr_assets()
+        .iter()
+        .all(|asset| dir.join(asset.file).exists())
 }
 
 /// Whether everything needed to load `pair` is already on disk.
@@ -44,6 +66,8 @@ mod fetch {
         process::Command,
     };
 
+    use sha2::{Digest, Sha256};
+
     use crate::pairs::{self, PairSpec, TokenizerSource};
 
     /// The converter is embedded so a copied-around executable can still set up a
@@ -65,6 +89,10 @@ mod fetch {
                 id,
                 revision: revision.unwrap_or("main"),
             }
+        }
+
+        fn pinned(id: &'static str, revision: &'static str) -> Self {
+            Repo { id, revision }
         }
 
         fn url(&self, file: &str) -> String {
@@ -137,15 +165,98 @@ mod fetch {
         Ok(())
     }
 
+    /// Fetch the screenshot OCR models into `model/ocr/`, checking each
+    /// against its pinned SHA-256. Files already there that match are kept,
+    /// so a rerun only fetches what is missing or damaged.
+    pub fn download_ocr(model_dir: &Path) -> Result<()> {
+        let dir = model_dir.join(crate::ocr::MODEL_DIR);
+        fs::create_dir_all(&dir)?;
+
+        println!("Downloading screenshot OCR models...");
+        println!("Destination: {}", dir.display());
+
+        for asset in pairs::ocr_assets() {
+            let destination = dir.join(asset.file);
+            if destination.exists() {
+                match sha256_file(&destination) {
+                    Ok(hash) if hash == asset.sha256 => {
+                        println!("  {} (already downloaded)", destination.display());
+                        continue;
+                    }
+                    Ok(_) => println!("  {} does not match; downloading again", asset.file),
+                    Err(err) => println!(
+                        "  could not read {} ({err}); downloading again",
+                        destination.display()
+                    ),
+                }
+                // Remove it first: if the new download fails, a damaged file
+                // must not stay behind for `ocr_ready` to count.
+                fs::remove_file(&destination)
+                    .with_context(|| format!("failed to remove {}", destination.display()))?;
+            }
+
+            let repo = Repo::pinned(asset.repo, asset.revision);
+            fetch_checked(
+                &repo,
+                asset.remote_path,
+                &dir,
+                asset.file,
+                Some(asset.sha256),
+            )?;
+        }
+
+        println!("Screenshot OCR ready.\n");
+        Ok(())
+    }
+
+    fn sha256_file(path: &Path) -> io::Result<String> {
+        let mut hasher = Sha256::new();
+        io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+        Ok(hex(&hasher.finalize()))
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Passes writes through to `inner`, hashing them when `hasher` is set
+    /// (only pinned downloads have a hash to check).
+    struct HashingWriter<W> {
+        inner: W,
+        hasher: Option<Sha256>,
+    }
+
+    impl<W: Write> Write for HashingWriter<W> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let written = self.inner.write(buf)?;
+            if let Some(hasher) = &mut self.hasher {
+                hasher.update(&buf[..written]);
+            }
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
     fn fetch(repo: &Repo, name: &str, pair_dir: &Path) -> Result<PathBuf> {
         fetch_as(repo, name, pair_dir, name)
     }
 
-    fn fetch_as(
+    fn fetch_as(repo: &Repo, remote_name: &str, dir: &Path, local_name: &str) -> Result<PathBuf> {
+        fetch_checked(repo, remote_name, dir, local_name, None)
+    }
+
+    /// Download `remote_name` from `repo` to `dir/local_name`. With
+    /// `expected_sha256`, a file whose hash differs is discarded and reported
+    /// instead of being kept.
+    fn fetch_checked(
         repo: &Repo,
         remote_name: &str,
-        pair_dir: &Path,
+        dir: &Path,
         local_name: &str,
+        expected_sha256: Option<&str>,
     ) -> Result<PathBuf> {
         let url = repo.url(remote_name);
         let mut response = ureq::get(&url)
@@ -160,19 +271,37 @@ mod fetch {
 
         // Download alongside the destination and rename once complete, so an
         // interrupted setup cannot leave a truncated file that `is_ready` accepts.
-        let destination = pair_dir.join(local_name);
-        let partial = pair_dir.join(format!("{local_name}.part"));
-        let mut file = fs::File::create(&partial)
+        let destination = dir.join(local_name);
+        let partial = dir.join(format!("{local_name}.part"));
+        let file = fs::File::create(&partial)
             .with_context(|| format!("failed to create {}", partial.display()))?;
+        let mut sink = HashingWriter {
+            inner: file,
+            hasher: expected_sha256.map(|_| Sha256::new()),
+        };
 
         copy_with_progress(
             response.body_mut().as_reader(),
-            &mut file,
+            &mut sink,
             local_name,
             total,
         )
         .with_context(|| format!("failed while downloading {url}"))?;
+        let HashingWriter {
+            inner: file,
+            hasher,
+        } = sink;
         drop(file);
+
+        if let (Some(expected), Some(hasher)) = (expected_sha256, hasher) {
+            let actual = hex(&hasher.finalize());
+            if actual != expected {
+                let _ = fs::remove_file(&partial);
+                bail!(
+                    "{url} has the wrong checksum\n  expected sha256 {expected}\n  got      sha256 {actual}"
+                );
+            }
+        }
 
         fs::rename(&partial, &destination)
             .with_context(|| format!("failed to write {}", destination.display()))?;
@@ -268,5 +397,24 @@ mod fetch {
             script.display(),
             pair_dir.display(),
         )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn hashing_writer_matches_sha256() {
+            let mut sink = HashingWriter {
+                inner: Vec::new(),
+                hasher: Some(Sha256::new()),
+            };
+            copy_with_progress(&b"abc"[..], &mut sink, "test", Some(3)).unwrap();
+            assert_eq!(sink.inner, b"abc");
+            assert_eq!(
+                hex(&sink.hasher.unwrap().finalize()),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            );
+        }
     }
 }

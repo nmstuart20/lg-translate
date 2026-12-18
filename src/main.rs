@@ -31,7 +31,8 @@ struct Args {
     model_dir: Option<PathBuf>,
 
     /// Download the given pair (e.g. "de-en") and exit.
-    /// Pass "all" or omit the value for every pair.
+    /// "ocr" fetches only the screenshot OCR models; "all" (or no value)
+    /// fetches every pair and the OCR models.
     #[arg(long, value_name = "PAIR", num_args = 0..=1, default_missing_value = "all")]
     download_model: Option<String>,
 
@@ -110,16 +111,19 @@ impl Session {
             self.ocr = None; // free the old models before loading the new
                              // An unsupported script says so, rather than asking for models
                              // that would not help.
-            ocr::recognizer_for(script)?;
+            let (rec_file, _) = ocr::recognizer_for(script)?;
             let dir = self.model_dir.join(ocr::MODEL_DIR);
-            if !dir.join(ocr::DET_FILE).exists() {
+            // Only the detector and this script's recognizer are loaded, so a
+            // copy carrying just those still works.
+            if let Some(missing) = [ocr::DET_FILE, rec_file]
+                .into_iter()
+                .find(|file| !dir.join(file).exists())
+            {
                 bail!(
-                    "the screenshot OCR models are missing from {}\n\
-                     Copy {}, {} and {} there.",
+                    "the screenshot OCR model {missing} is missing from {}\n\
+                     Run `lg-translate --download-model ocr` to fetch it\n\
+                     (or copy it there from another install).",
                     dir.display(),
-                    ocr::DET_FILE,
-                    ocr::LATIN_REC_FILE,
-                    ocr::CYRILLIC_REC_FILE
                 );
             }
             println!("Loading OCR models...");
@@ -158,6 +162,9 @@ fn print_pairs(model_dir: &Path, active: Option<&PairSpec>) {
             "  (not downloaded)"
         };
         println!("  {marker} {:<6} {}{state}", pair.id, pair.label);
+    }
+    if !download::ocr_ready(model_dir) {
+        println!("  Screenshot OCR models not downloaded (--download-model ocr).");
     }
 }
 
@@ -422,27 +429,41 @@ fn repl(
     Ok(())
 }
 
+/// `--download-model`: a pair id, `ocr`, or `all` for every pair plus OCR.
 fn download_pairs(selector: &str, model_dir: &Path) -> Result<()> {
+    let want_ocr = selector == "all" || selector.eq_ignore_ascii_case("ocr");
     let selected: Vec<&'static PairSpec> = if selector == "all" {
         pairs::all().iter().collect()
+    } else if want_ocr {
+        Vec::new()
     } else {
-        vec![resolve_pair(selector)?]
+        vec![resolve_pair(selector).context("pass \"ocr\" for the screenshot OCR models")?]
     };
 
-    let mut failed: Vec<&'static PairSpec> = Vec::new();
+    let mut failed: Vec<&str> = Vec::new();
 
     for pair in &selected {
         if let Err(err) = download::download(pair, model_dir) {
             eprintln!("{}: {err:#}\n", pair.label);
-            failed.push(pair);
+            failed.push(pair.id);
         }
     }
 
-    let ready: Vec<&str> = selected
+    if want_ocr {
+        if let Err(err) = download::download_ocr(model_dir) {
+            eprintln!("Screenshot OCR: {err:#}\n");
+            failed.push("ocr");
+        }
+    }
+
+    let mut ready: Vec<&str> = selected
         .iter()
         .filter(|pair| download::is_ready(pair, model_dir))
         .map(|pair| pair.id)
         .collect();
+    if want_ocr && download::ocr_ready(model_dir) {
+        ready.push("ocr");
+    }
 
     if !ready.is_empty() {
         println!("Ready to use: {}", ready.join(", "));
@@ -453,8 +474,7 @@ fn download_pairs(selector: &str, model_dir: &Path) -> Result<()> {
         return Ok(());
     }
 
-    let names: Vec<&str> = failed.iter().map(|pair| pair.id).collect();
-    bail!("could not finish setting up: {}", names.join(", "))
+    bail!("could not finish setting up: {}", failed.join(", "))
 }
 
 fn main() -> Result<()> {

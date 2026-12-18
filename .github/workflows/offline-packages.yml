@@ -13,9 +13,6 @@ env:
   CARGO_TERM_COLOR: always
   # Pairs bundled into every package.
   PAIRS: de-en ru-en en-es
-  # PP-OCRv3 text detector for the legacy-Windows tract smoke test (spike/).
-  OCR_SPIKE_DET_URL: https://huggingface.co/deepghs/paddleocr/resolve/e7bd63d9c674c96bd4fdab435af0efb383919c18/det/en_PP-OCRv3_det/model.onnx
-  OCR_SPIKE_DET_SHA256: 69d10a2f151e0561e7e6c948ff0207a5fb84789fa6a4591d1d08138e3d82f1f9
   # Linked into the XP exe by thunk-rs (build.rs). Same versions thunk-rs
   # pins; fetched here with pinned hashes because thunk-rs's own download
   # uses `curl -k` and checks nothing. Keep in step with tools/build-legacy.sh.
@@ -57,6 +54,8 @@ jobs:
           for pair in $PAIRS; do
             target/release/lg-translate --model-dir model --download-model "$pair"
           done
+          # Screenshot OCR models (pinned + SHA-256 checked; see src/pairs.rs).
+          target/release/lg-translate --model-dir model --download-model ocr
 
       - name: Stage models
         run: |
@@ -67,6 +66,8 @@ jobs:
               cp "model/$pair/$file" "staged/model/$pair/$file"
             done
           done
+          mkdir -p staged/model/ocr
+          cp model/ocr/*.onnx staged/model/ocr/
 
       - name: Upload models
         uses: actions/upload-artifact@v7
@@ -185,14 +186,11 @@ jobs:
           cp "${{ matrix.out_dir }}/${{ matrix.executable }}" "${{ matrix.package }}/"
           cp -r staged/model "${{ matrix.package }}/model"
 
-          # Phase 0 platform spike: `spike\tract_smoke.exe spike\det.onnx`
-          # must print SMOKE OK on the target machine. Fetched here, not in
-          # the shared models job, so the standard packages never wait on it.
+          # Phase 0 platform spike: `spike\tract_smoke.exe model\ocr\det.onnx`
+          # must print SMOKE OK on the target machine.
           if [[ "${{ matrix.spike }}" == "true" ]]; then
             mkdir -p "${{ matrix.package }}/spike"
             cp "${{ matrix.out_dir }}/examples/tract_smoke.exe" "${{ matrix.package }}/spike/"
-            curl -fsSL -o "${{ matrix.package }}/spike/det.onnx" "$OCR_SPIKE_DET_URL"
-            echo "$OCR_SPIKE_DET_SHA256  ${{ matrix.package }}/spike/det.onnx" | sha256sum -c -
           fi
 
       - name: Create Linux archive

@@ -23,10 +23,12 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 
 **3. Download the models.**
 
-One per pair you want, or `--download-model all` for every one of them.
+One per pair you want, or `--download-model all` for every pair plus the
+screenshot OCR models.
 
 ```bash
 ./lg-translate --download-model es-en
+./lg-translate --download-model ocr    # screenshot translation (about 18 MB)
 ```
 
 **4. Run it.**
@@ -89,9 +91,10 @@ Add `--no-open` to save the result without opening it.
 
 OCR reads Latin-script (German, Spanish, Swedish, English) and Cyrillic
 (Russian) text; Greek is not supported, though `el-en` still translates typed
-text. It needs the PaddleOCR models in `model\ocr\`: `det.onnx`,
-`latin_rec.onnx` and `eslav_rec.onnx`. A busy screenshot can take around a
-minute on an XP-era PC.
+text. It needs the PaddleOCR models in `model\ocr\` (`det.onnx`,
+`latin_rec.onnx` and `eslav_rec.onnx`), which `--download-model ocr` fetches.
+Each is pinned to a Hugging Face revision and checked against its SHA-256. A
+busy screenshot can take around a minute on an XP-era PC.
 
 ## Offline deploy
 
@@ -141,12 +144,12 @@ tools/build-legacy.sh xp      # or: tools/build-legacy.sh win7
 
 ### OCR smoke test
 
-The legacy packages also carry `spike\tract_smoke.exe` and `spike\det.onnx`
-(the PaddleOCR PP-OCRv3 text detector) to check that pure-Rust ONNX inference
-works on the target machine:
+The legacy packages also carry `spike\tract_smoke.exe` to check that
+pure-Rust ONNX inference works on the target machine, using the packaged
+PaddleOCR text detector:
 
 ```text
-spike\tract_smoke.exe spike\det.onnx
+spike\tract_smoke.exe model\ocr\det.onnx
 ```
 
 It should end with `SMOKE OK` and find 5 text components in its built-in test

@@ -12,7 +12,7 @@ serde_json = "1"
 # oniguruma C build, no esaxx C++ build), which the legacy Windows targets need.
 tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-regex"] }
 unicode-width = "0.2"
-# Screenshot OCR: PaddleOCR PP-OCRv3 ONNX models run in pure Rust, since ONNX
+# Screenshot OCR: PaddleOCR ONNX models (PP-OCRv3 det, PP-OCRv5 rec) run in pure Rust, since ONNX
 # Runtime does not load on Windows XP (see src/ocr/).
 tract-onnx = "0.23"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
@@ -22,6 +22,8 @@ ab_glyph = "0.2"
 # legacy (Windows 7 / XP) packages are built without it, since downloading and
 # converting models happens on a modern machine anyway.
 ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
+# Checks the pinned OCR model downloads.
+sha2 = { version = "0.10", optional = true }
 
 # Keep the Candle crates on the same revision/API.
 candle-core = { git = "https://github.com/huggingface/candle.git", package = "candle-core" }
@@ -46,7 +48,7 @@ windows-sys = { version = "0.61", features = [
 [features]
 default = ["download"]
 # `--download-model`: fetch weights over HTTPS (and convert them with Python).
-download = ["dep:ureq"]
+download = ["dep:ureq", "dep:sha2"]
 # Windows XP / 7 builds: link VC-LTL5 + YY-Thunks and mark the exe 5.01.
 # Use with the i686-win7-windows-msvc target; see build.rs.
 xp = ["dep:thunk-rs"]

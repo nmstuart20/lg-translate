@@ -33,7 +33,7 @@ impl Translator {
         for path in [&weights_path, &config_path, &src_tok_path, &dst_tok_path] {
             if !path.exists() {
                 bail!(
-                    "Required file is missing: {}\nRun `translate --download-model {}` first.",
+                    "Required file is missing: {}\nRun `lg-translate --download-model {}` first.",
                     path.display(),
                     pair.id
                 );
