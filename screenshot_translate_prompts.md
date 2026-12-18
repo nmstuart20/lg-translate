@@ -12,8 +12,10 @@
     working route is the win7 i686 target plus thunk-rs, which links VC-LTL5 and YY-Thunks to backfill the Vista+ APIs and set subsystem
     5.01.
  2. OCR. Nothing in the app reads images. Windows' own OCR is Win10-only and ONNX Runtime (ort) does not run on XP. So inference has to be
-    pure Rust: tract-onnx running PaddleOCR PP-OCRv3 ONNX models (one detector, plus a Latin and a Cyrillic recognizer of about 8 MB each).
-    PP-OCRv3 is chosen over v4/v5 because it is smaller and uses simpler ops, which helps both tract and old CPUs.
+    pure Rust: tract-onnx running PaddleOCR ONNX models: the PP-OCRv3 detector (2.4 MB) plus the PP-OCRv5 mobile Latin and eslav
+    (East Slavic) recognizers (about 8 MB each).
+    Phase 1 started on the v3 recognizers, but the v3 Cyrillic one misread most small-font Russian text. The v5 ones load in tract
+    unchanged, are a little faster, and read both test dialogs exactly.
 
  Phase 0: platform spike (do first; it decides feasibility)
 
@@ -32,7 +34,8 @@
  Phase 1: OCR module (src/ocr/)
 
  - src/ocr/mod.rs: Ocr::load(model_dir, Script) -> Result<Ocr> and Ocr::read(&RgbImage) -> Vec<TextLine { rect, text, score }>. Script
-   mapping: Latin -> latin rec, Cyrillic -> cyrillic rec. Greek -> clear error ("screenshot OCR does not support Greek"); el-en keeps working
+   mapping: Latin -> latin rec, Cyrillic -> eslav rec. Both character sets are compiled in (src/ocr/dict/), since upstream ships them only
+   inside inference.yml. Greek -> clear error ("screenshot OCR does not support Greek"); el-en keeps working
    for typed text.
  - src/ocr/detect.rs (DB detector):
    - Resize so the long side is at most 960 and both sides are multiples of 32, then apply ImageNet mean/std.
@@ -41,7 +44,7 @@
      map back to source coordinates.
  - src/ocr/recognize.rs:
    - Crop each rect, resize to height 48 with proportional width (cap 1280) and normalize to [-1, 1].
-   - Run, then CTC greedy decode against the dict file (index 0 = blank, last = space). Drop lines with a mean score under about 0.5.
+   - Run, then CTC greedy decode against the character set (index 0 = blank, last = space). Drop lines with a mean score under about 0.5.
  - src/ocr/layout.rs: pure functions, unit tested.
    - Sort lines into reading order.
    - Merge consecutive lines into a block when the vertical gap is under 0.6x line height, the left edges are within 1x height, the heights
@@ -80,9 +83,14 @@
 
  Phase 4: models + download (src/download.rs, src/pairs.rs)
 
- - Add an OCR asset table in src/pairs.rs: det, latin rec and cyrillic rec ONNX files plus the two dict files, pinned to a Hugging Face repo
-   revision (deepghs/paddleocr hosts rec/cyrillic_PP-OCRv3_rec/model.onnx and its Latin and det siblings). If the repo doesn't ship the
-   dicts, take them from PaddleOCR's ppocr/utils/dict/.
+ - Add an OCR asset table in src/pairs.rs with three ONNX files, each pinned to a Hugging Face revision plus a SHA-256:
+   - det.onnx: deepghs/paddleocr @ e7bd63d9c674c96bd4fdab435af0efb383919c18, det/en_PP-OCRv3_det/model.onnx
+     sha256 69d10a2f151e0561e7e6c948ff0207a5fb84789fa6a4591d1d08138e3d82f1f9
+   - latin_rec.onnx: PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx @ 89d3a50e2c27e2e7cceeab0e944c25c807d5db4f, inference.onnx
+     sha256 7888113072263cb471b93f66dd5e2ad70548dc526fa1ace760d0d973dd121498
+   - eslav_rec.onnx: PaddlePaddle/eslav_PP-OCRv5_mobile_rec_onnx @ 9a32171fc5718746875e1a261818884517975013, inference.onnx
+     sha256 b3018ef2b09a0250b6e0c8e871c927098363e5fd4df890cc68e8358eb0aaf1bd
+   No dict files to fetch: they are compiled in.
  - Save them under model/ocr/. They are plain ONNX, so no Python conversion is needed. Reuse fetch_as (src/download.rs:107), which already
    does atomic .part and rename.
  - --download-model ocr fetches only these; all includes them. Add ocr_ready() next to is_ready (src/download.rs:225).

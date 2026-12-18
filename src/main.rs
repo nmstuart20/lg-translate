@@ -1,6 +1,7 @@
 mod download;
 mod input;
 mod model;
+mod ocr;
 mod pairs;
 
 use anyhow::{bail, Context, Result};
@@ -16,6 +17,7 @@ use input::{
     Script,
 };
 use model::Translator;
+use ocr::Ocr;
 use pairs::PairSpec;
 
 #[derive(Parser, Debug)]
@@ -47,6 +49,10 @@ struct Session {
     active: &'static PairSpec,
     /// Loaded lazily so startup only pays for the pairs actually used.
     loaded: HashMap<&'static str, Translator>,
+    /// Screenshot OCR for the script last asked for, loaded on first use.
+    /// One at a time: switching script swaps the ~9 MB recognizer, which is
+    /// cheap next to keeping 32-bit builds' address space free for Marian.
+    ocr: Option<Ocr>,
 }
 
 impl Session {
@@ -56,6 +62,7 @@ impl Session {
             max_tokens,
             active,
             loaded: HashMap::new(),
+            ocr: None,
         }
     }
 
@@ -76,6 +83,18 @@ impl Session {
             .loaded
             .get_mut(pair.id)
             .expect("translator inserted above"))
+    }
+
+    /// The OCR models for `script`, from `model/ocr/`.
+    // Called by the screenshot pipeline once it lands.
+    #[allow(dead_code)]
+    fn ocr_for(&mut self, script: Script) -> Result<&mut Ocr> {
+        if self.ocr.as_ref().map(Ocr::script) != Some(script) {
+            self.ocr = None; // free the old models before loading the new
+            println!("Loading OCR models...");
+            self.ocr = Some(Ocr::load(&self.model_dir.join(ocr::MODEL_DIR), script)?);
+        }
+        Ok(self.ocr.as_mut().expect("OCR loaded above"))
     }
 }
 

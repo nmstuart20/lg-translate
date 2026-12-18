@@ -12,6 +12,10 @@ serde_json = "1"
 # oniguruma C build, no esaxx C++ build), which the legacy Windows targets need.
 tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-regex"] }
 unicode-width = "0.2"
+# Screenshot OCR: PaddleOCR PP-OCRv3 ONNX models run in pure Rust, since ONNX
+# Runtime does not load on Windows XP (see src/ocr/).
+tract-onnx = "0.23"
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 # Setup-only HTTP. rustls keeps the build free of a system OpenSSL. Optional:
 # legacy (Windows 7 / XP) packages are built without it, since downloading and
 # converting models happens on a modern machine anyway.
@@ -33,11 +37,6 @@ xp = ["dep:thunk-rs"]
 [build-dependencies]
 thunk-rs = { version = "0.3.5", optional = true }
 
-[dev-dependencies]
-# Phase 0 platform spike only (examples/tract_smoke.rs): prove tract can load
-# and run the PP-OCRv3 detector on the legacy targets.
-tract-onnx = "0.23"
-image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 
 [profile.release]
 lto = "thin"
