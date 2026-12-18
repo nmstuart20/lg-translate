@@ -108,7 +108,7 @@ jobs:
           # pinned because tier-3 targets can break between nightlies.
           - platform: Windows XP x86
             os: windows-latest
-            toolchain: nightly-2026-10-16
+            toolchain: nightly-2026-10-17
             components: rust-src
             target: i686-win7-windows-msvc
             cargo_args: >-
@@ -126,7 +126,7 @@ jobs:
           # redistributable or the UCRT update.
           - platform: Windows 7 x64
             os: windows-latest
-            toolchain: nightly-2026-10-16
+            toolchain: nightly-2026-10-17
             components: rust-src
             target: x86_64-win7-windows-msvc
             rustflags: -C target-feature=+crt-static
