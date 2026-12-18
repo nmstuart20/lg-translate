@@ -11,26 +11,23 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Pairs bundled into every package.
+  PAIRS: de-en ru-en en-es
+  # Linked into the XP exe by thunk-rs (build.rs). Same versions thunk-rs
+  # pins; fetched here with pinned hashes because thunk-rs's own download
+  # uses `curl -k` and checks nothing. Keep in step with tools/build-legacy.sh.
+  VC_LTL_URL: https://github.com/Chuyu-Team/VC-LTL5/releases/download/v5.2.2/VC-LTL-Binary.7z
+  VC_LTL_SHA256: 04aa46a7d2af655bcf42c4937504525eb7e66a75910ed42fd25a1cdcec587df0
+  YY_THUNKS_URL: https://github.com/Chuyu-Team/YY-Thunks/releases/download/v1.1.7/YY-Thunks-Objs.zip
+  YY_THUNKS_SHA256: c3066f3f074ebc2a89b2def5f427bdea238dee17349d2bab579af519781691ab
 
 jobs:
-  package:
-    name: Package ${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: Linux x86_64
-            os: ubuntu-latest
-            executable: target/release/lg-translate
-            package: lg-translate-linux-x86_64
-            archive: lg-translate-linux-x86_64.tar.gz
-          - platform: Windows x86_64
-            os: windows-latest
-            executable: target/release/lg-translate.exe
-            package: lg-translate-windows-x86_64
-            archive: lg-translate-windows-x86_64.zip
-
+  # Download and convert the models once, with a native build (it needs the
+  # `download` feature and Python). Every package below copies them, including
+  # the legacy Windows builds, which cannot download anything themselves.
+  models:
+    name: Download offline models
+    runs-on: ubuntu-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -44,7 +41,6 @@ jobs:
           python-version: "3.11"
 
       - name: Install model conversion dependencies
-        shell: bash
         run: |
           python -m pip install 'transformers[sentencepiece]==4.57.6' 'protobuf==6.33.6'
           python -m pip install 'torch==2.8.0' --index-url https://download.pytorch.org/whl/cpu
@@ -53,26 +49,149 @@ jobs:
         run: cargo build --release --locked
 
       - name: Download offline models
+        run: |
+          set -euo pipefail
+          for pair in $PAIRS; do
+            target/release/lg-translate --model-dir model --download-model "$pair"
+          done
+          # Screenshot OCR models (pinned + SHA-256 checked; see src/pairs.rs).
+          target/release/lg-translate --model-dir model --download-model ocr
+
+      - name: Stage models
+        run: |
+          set -euo pipefail
+          for pair in $PAIRS; do
+            mkdir -p "staged/model/$pair"
+            for file in config.json model.safetensors tokenizer-source.json tokenizer-target.json; do
+              cp "model/$pair/$file" "staged/model/$pair/$file"
+            done
+          done
+          mkdir -p staged/model/ocr
+          cp model/ocr/*.onnx staged/model/ocr/
+
+      - name: Upload models
+        uses: actions/upload-artifact@v7
+        with:
+          name: offline-models
+          path: staged
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  package:
+    name: Package ${{ matrix.platform }}
+    needs: models
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux x86_64
+            os: ubuntu-latest
+            toolchain: stable
+            out_dir: target/release
+            executable: lg-translate
+            package: lg-translate-linux-x86_64
+            archive: lg-translate-linux-x86_64.tar.gz
+
+          - platform: Windows x86_64
+            os: windows-latest
+            toolchain: stable
+            out_dir: target/release
+            executable: lg-translate.exe
+            package: lg-translate-windows-x86_64
+            archive: lg-translate-windows-x86_64.zip
+
+          # Windows XP SP3 32-bit and newer. The win7 targets are tier 3, so
+          # they need nightly + rust-src (-Zbuild-std); the `xp` feature links
+          # VC-LTL5 and YY-Thunks through thunk-rs (build.rs). The nightly is
+          # pinned because tier-3 targets can break between nightlies.
+          - platform: Windows XP x86
+            os: windows-latest
+            toolchain: nightly-2026-10-16
+            components: rust-src
+            target: i686-win7-windows-msvc
+            cargo_args: >-
+              -Zbuild-std=std,panic_abort --target i686-win7-windows-msvc
+              --no-default-features --features xp --bins --example tract_smoke
+            out_dir: target/i686-win7-windows-msvc/release
+            executable: lg-translate.exe
+            spike: true
+            thunk: true
+            package: lg-translate-windows-xp-x86
+            archive: lg-translate-windows-xp-x86.zip
+
+          # Windows 7 x64 and newer. No thunk needed; the CRT is linked
+          # statically so a bare Windows 7 does not need the VC++
+          # redistributable or the UCRT update.
+          - platform: Windows 7 x64
+            os: windows-latest
+            toolchain: nightly-2026-10-16
+            components: rust-src
+            target: x86_64-win7-windows-msvc
+            rustflags: -C target-feature=+crt-static
+            cargo_args: >-
+              -Zbuild-std=std,panic_abort --target x86_64-win7-windows-msvc
+              --no-default-features --bins --example tract_smoke
+            out_dir: target/x86_64-win7-windows-msvc/release
+            executable: lg-translate.exe
+            spike: true
+            package: lg-translate-windows7-x64
+            archive: lg-translate-windows7-x64.zip
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: ${{ matrix.components }}
+
+      - name: Fetch VC-LTL5 and YY-Thunks
+        if: matrix.thunk
         shell: bash
         run: |
           set -euo pipefail
-          for pair in de-en ru-en en-es; do
-            "${{ matrix.executable }}" --model-dir model --download-model "$pair"
-          done
+          deps="$(cygpath -u "$RUNNER_TEMP")/legacy-deps"
+          mkdir -p "$deps"
+          curl -fsSL -o "$deps/vc-ltl.7z" "$VC_LTL_URL"
+          curl -fsSL -o "$deps/yy-thunks.zip" "$YY_THUNKS_URL"
+          echo "$VC_LTL_SHA256  $deps/vc-ltl.7z" | sha256sum -c -
+          echo "$YY_THUNKS_SHA256  $deps/yy-thunks.zip" | sha256sum -c -
+          7z x -y "$deps/vc-ltl.7z" "-o$deps/vc-ltl" > /dev/null
+          7z x -y "$deps/yy-thunks.zip" "-o$deps/yy-thunks" > /dev/null
+          # thunk-rs uses these instead of downloading.
+          echo "VC_LTL=$(cygpath -w "$deps/vc-ltl")" >> "$GITHUB_ENV"
+          echo "YY_THUNKS=$(cygpath -w "$deps/yy-thunks")" >> "$GITHUB_ENV"
+
+      - name: Build release executable
+        shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo build --release --locked ${{ matrix.cargo_args }}
+
+      - name: Download offline models
+        uses: actions/download-artifact@v7
+        with:
+          name: offline-models
+          path: staged
 
       - name: Stage offline package
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "${{ matrix.package }}/model"
-          cp "${{ matrix.executable }}" "${{ matrix.package }}/"
+          mkdir -p "${{ matrix.package }}"
+          cp "${{ matrix.out_dir }}/${{ matrix.executable }}" "${{ matrix.package }}/"
+          cp -r staged/model "${{ matrix.package }}/model"
 
-          for pair in de-en ru-en en-es; do
-            mkdir -p "${{ matrix.package }}/model/$pair"
-            for file in config.json model.safetensors tokenizer-source.json tokenizer-target.json; do
-              cp "model/$pair/$file" "${{ matrix.package }}/model/$pair/$file"
-            done
-          done
+          # Phase 0 platform spike: `spike\tract_smoke.exe model\ocr\det.onnx`
+          # must print SMOKE OK on the target machine.
+          if [[ "${{ matrix.spike }}" == "true" ]]; then
+            mkdir -p "${{ matrix.package }}/spike"
+            cp "${{ matrix.out_dir }}/examples/tract_smoke.exe" "${{ matrix.package }}/spike/"
+          fi
 
       - name: Create Linux archive
         if: runner.os == 'Linux'

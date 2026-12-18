@@ -33,7 +33,7 @@ impl Translator {
         for path in [&weights_path, &config_path, &src_tok_path, &dst_tok_path] {
             if !path.exists() {
                 bail!(
-                    "Required file is missing: {}\nRun `translate --download-model {}` first.",
+                    "Required file is missing: {}\nRun `lg-translate --download-model {}` first.",
                     path.display(),
                     pair.id
                 );
@@ -112,7 +112,12 @@ impl Translator {
         // Greedy decoding for now to keep it simple
         let mut logits_processor = LogitsProcessor::new(0, None, None);
 
-        for index in 0..self.max_tokens {
+        // A translation runs to about the source's length; well past that
+        // the decoder has lost its way, so don't let it ramble on to
+        // max_tokens (seconds per line on an old CPU).
+        let budget = self.max_tokens.min(source_ids.len() * 3 + 10);
+
+        for index in 0..budget {
             let context_size = if index >= 1 { 1 } else { token_ids.len() };
             let start_pos = token_ids.len().saturating_sub(context_size);
 
@@ -124,10 +129,17 @@ impl Translator {
                 .squeeze(0)?;
 
             let logits = logits.get(logits.dim(0)? - 1)?;
+            let logits = ban_token(&logits, self.config.pad_token_id)?;
             let token = logits_processor.sample(&logits)?;
             token_ids.push(token);
 
             if token == self.config.eos_token_id || token == self.config.forced_eos_token_id {
+                break;
+            }
+            // Greedy decoding can fall into a loop ("Connectivity
+            // Connectivity ..."). Keep the first copy and stop.
+            if let Some(keep) = repetition_start(&token_ids[1..]) {
+                token_ids.truncate(1 + keep);
                 break;
             }
         }
@@ -146,6 +158,40 @@ impl Translator {
             .decode(&output_ids, true)
             .map_err(E::msg)
     }
+}
+
+/// How many tokens to keep when `ids` ends in one phrase of 1 to 4 tokens
+/// said [`LOOP_REPEATS`] times running: everything up to and including its
+/// first copy. `None` while it doesn't.
+fn repetition_start(ids: &[u32]) -> Option<usize> {
+    (1..=4).find_map(|n| {
+        let run = n * LOOP_REPEATS;
+        if ids.len() < run {
+            return None;
+        }
+        let tail = &ids[ids.len() - run..];
+        let phrase = &tail[..n];
+        tail.chunks(n)
+            .all(|chunk| chunk == phrase)
+            .then(|| ids.len() - run + n)
+    })
+}
+
+/// Copies of one phrase in a row that count as a loop. Real UI text never
+/// says the same thing four times over.
+const LOOP_REPEATS: usize = 4;
+
+/// Rule `token` out of the next pick, as Hugging Face's `bad_words_ids` does
+/// for the pad token in every OPUS-MT config. The pad token doubles as the
+/// decoder start, so a greedy pick of it was stripped as a control token,
+/// leaving an empty translation ("Пароль:" in ru-en), or sent the decoder off
+/// into repeating itself.
+fn ban_token(logits: &Tensor, token: u32) -> Result<Tensor> {
+    let mut values = logits.to_dtype(DType::F32)?.to_vec1::<f32>()?;
+    if let Some(value) = values.get_mut(token as usize) {
+        *value = f32::NEG_INFINITY;
+    }
+    Ok(Tensor::new(values, logits.device())?)
 }
 
 /// Ends a sentence in every script here. Greek adds ASCII `;`, which is its
@@ -252,6 +298,27 @@ fn load_weights(path: &Path, device: &Device) -> Result<VarBuilder<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loops_are_cut_back_to_one_copy() {
+        // "a b" four times after a prefix: keep the prefix and one "a b".
+        assert_eq!(repetition_start(&[9, 1, 2, 1, 2, 1, 2, 1, 2]), Some(3));
+        assert_eq!(repetition_start(&[5, 5, 5, 5]), Some(1));
+        // Three copies is not yet a loop, nor is a varied sentence.
+        assert_eq!(repetition_start(&[5, 5, 5]), None);
+        assert_eq!(repetition_start(&[1, 2, 3, 4, 1, 2, 3, 5]), None);
+        assert_eq!(repetition_start(&[]), None);
+    }
+
+    #[test]
+    fn banned_token_is_never_picked() {
+        let logits = Tensor::new(&[0.1f32, 5.0, 0.3], &Device::Cpu).unwrap();
+        let banned = ban_token(&logits, 1).unwrap();
+        let mut greedy = LogitsProcessor::new(0, None, None);
+        assert_eq!(greedy.sample(&banned).unwrap(), 2);
+        // An id past the vocabulary leaves the logits alone.
+        assert_eq!(greedy.sample(&ban_token(&logits, 9).unwrap()).unwrap(), 1);
+    }
 
     fn split(text: &str) -> Vec<&str> {
         split_sentences(text, Script::Latin)

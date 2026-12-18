@@ -5,6 +5,10 @@
 //! `serde::Deserialize` though, so we download each model's `config.json`
 //! instead of hardcoding anything -- adding a pair is then a table entry.
 
+// Builds without the `download` feature still list and load pairs, but never
+// read the Hub-side half of the table.
+#![cfg_attr(not(feature = "download"), allow(dead_code))]
+
 use crate::input::Script;
 
 /// Local file names inside `model/<pair-id>/`.
@@ -117,4 +121,70 @@ pub fn find(id: &str) -> Option<&'static PairSpec> {
 /// Every known id, for the messages that have to name them all.
 pub fn ids() -> Vec<&'static str> {
     PAIRS.iter().map(|p| p.id).collect()
+}
+
+/// One file of the screenshot OCR models (see `src/ocr/`). Each is plain
+/// ONNX, fetched as is (no conversion) and pinned to a revision and a hash,
+/// so an upstream change can never swap in a model the compiled-in character
+/// sets don't match.
+pub struct OcrAsset {
+    /// Local name inside `model/ocr/`.
+    pub file: &'static str,
+    pub repo: &'static str,
+    pub revision: &'static str,
+    /// Path inside the repo.
+    pub remote_path: &'static str,
+    /// Lowercase hex SHA-256 of the file.
+    pub sha256: &'static str,
+}
+
+static OCR_ASSETS: &[OcrAsset] = &[
+    OcrAsset {
+        file: crate::ocr::DET_FILE,
+        repo: "deepghs/paddleocr",
+        revision: "e7bd63d9c674c96bd4fdab435af0efb383919c18",
+        remote_path: "det/en_PP-OCRv3_det/model.onnx",
+        sha256: "69d10a2f151e0561e7e6c948ff0207a5fb84789fa6a4591d1d08138e3d82f1f9",
+    },
+    OcrAsset {
+        file: crate::ocr::LATIN_REC_FILE,
+        repo: "PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx",
+        revision: "89d3a50e2c27e2e7cceeab0e944c25c807d5db4f",
+        remote_path: "inference.onnx",
+        sha256: "7888113072263cb471b93f66dd5e2ad70548dc526fa1ace760d0d973dd121498",
+    },
+    OcrAsset {
+        file: crate::ocr::CYRILLIC_REC_FILE,
+        repo: "PaddlePaddle/eslav_PP-OCRv5_mobile_rec_onnx",
+        revision: "9a32171fc5718746875e1a261818884517975013",
+        remote_path: "inference.onnx",
+        sha256: "b3018ef2b09a0250b6e0c8e871c927098363e5fd4df890cc68e8358eb0aaf1bd",
+    },
+];
+
+pub fn ocr_assets() -> &'static [OcrAsset] {
+    OCR_ASSETS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_assets_are_pinned() {
+        for asset in ocr_assets() {
+            assert_eq!(asset.revision.len(), 40, "{}: pin a commit", asset.file);
+            assert_eq!(asset.sha256.len(), 64, "{}", asset.file);
+            assert!(
+                asset
+                    .sha256
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{}: sha256 must be lowercase hex",
+                asset.file
+            );
+        }
+        let files: std::collections::HashSet<_> = ocr_assets().iter().map(|a| a.file).collect();
+        assert_eq!(files.len(), ocr_assets().len(), "duplicate local file name");
+    }
 }
