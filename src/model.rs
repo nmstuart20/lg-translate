@@ -124,6 +124,7 @@ impl Translator {
                 .squeeze(0)?;
 
             let logits = logits.get(logits.dim(0)? - 1)?;
+            let logits = ban_token(&logits, self.config.pad_token_id)?;
             let token = logits_processor.sample(&logits)?;
             token_ids.push(token);
 
@@ -146,6 +147,19 @@ impl Translator {
             .decode(&output_ids, true)
             .map_err(E::msg)
     }
+}
+
+/// Rule `token` out of the next pick, as Hugging Face's `bad_words_ids` does
+/// for the pad token in every OPUS-MT config. The pad token doubles as the
+/// decoder start, so a greedy pick of it was stripped as a control token,
+/// leaving an empty translation ("Пароль:" in ru-en), or sent the decoder off
+/// into repeating itself.
+fn ban_token(logits: &Tensor, token: u32) -> Result<Tensor> {
+    let mut values = logits.to_dtype(DType::F32)?.to_vec1::<f32>()?;
+    if let Some(value) = values.get_mut(token as usize) {
+        *value = f32::NEG_INFINITY;
+    }
+    Ok(Tensor::new(values, logits.device())?)
 }
 
 /// Ends a sentence in every script here. Greek adds ASCII `;`, which is its
@@ -252,6 +266,16 @@ fn load_weights(path: &Path, device: &Device) -> Result<VarBuilder<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banned_token_is_never_picked() {
+        let logits = Tensor::new(&[0.1f32, 5.0, 0.3], &Device::Cpu).unwrap();
+        let banned = ban_token(&logits, 1).unwrap();
+        let mut greedy = LogitsProcessor::new(0, None, None);
+        assert_eq!(greedy.sample(&banned).unwrap(), 2);
+        // An id past the vocabulary leaves the logits alone.
+        assert_eq!(greedy.sample(&ban_token(&logits, 9).unwrap()).unwrap(), 1);
+    }
 
     fn split(text: &str) -> Vec<&str> {
         split_sentences(text, Script::Latin)

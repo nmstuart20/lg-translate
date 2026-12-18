@@ -76,6 +76,18 @@ pub fn translate_image(session: &mut Session, image: &RgbImage) -> Result<RgbIma
     );
     println!();
 
+    // LG_DEBUG_OCR=1 lists what OCR read and what it became, for checking a
+    // bad result on a machine where only the console is to hand.
+    if std::env::var_os("LG_DEBUG_OCR").is_some() {
+        for (block, translation) in blocks.iter().zip(&translations) {
+            let r = block.rect;
+            println!(
+                "  [{},{} {}x{}] {:?} -> {:?}",
+                r.x, r.y, r.width, r.height, block.text, translation
+            );
+        }
+    }
+
     let labels: Vec<render::Label> = blocks
         .iter()
         .zip(&translations)
